@@ -1,55 +1,13 @@
 const std = @import("std");
 
-pub fn index(comptime Marker: type, comptime Repr: type) type {
-    return enum(Repr) {
-        _,
+const index_impl = @import("index.zig");
+pub const index = index_impl.index;
+pub const indexAndIndexOpt = index_impl.indexAndIndexOpt;
 
-        const marker = Marker;
+pub const doubly_linked_list = @import("doubly_linked_list.zig");
+pub const DoublyLinkedList = doubly_linked_list.List;
 
-        pub fn toInt(self: @This()) Repr {
-            return @backingInt(self);
-        }
-    };
-}
-
-pub fn indexAndIndexOpt(comptime Marker: type, comptime Repr: type) struct { type, type } {
-    const Tmp = struct {
-        pub const Index = enum(Repr) {
-            _,
-
-            const marker = Marker;
-
-            pub fn toInt(self: @This()) Repr {
-                return @backingInt(self);
-            }
-
-            pub fn toIndexOpt(self: @This()) IndexOpt {
-                std.debug.assert(@backingInt(self) != @backingInt(IndexOpt.none));
-                return @fromBackingInt(@backingInt(self));
-            }
-        };
-
-        pub const IndexOpt = enum(Repr) {
-            none = std.math.maxInt(Repr),
-            _,
-
-            const marker = Marker;
-
-            pub fn toInt(self: @This()) ?Repr {
-                if (self == .none) {
-                    return null;
-                }
-                return @backingInt(self);
-            }
-
-            pub fn toIndex(self: @This()) ?Index {
-                if (self == .none) {
-                    return null;
-                }
-                return @fromBackingInt(@backingInt(self));
-            }
-        };
-    };
-
-    return .{ Tmp.Index, Tmp.IndexOpt };
+test {
+    _ = index_impl;
+    _ = doubly_linked_list;
 }

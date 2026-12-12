@@ -14,7 +14,7 @@ name_arena: std.heap.ArenaAllocator,
 values: std.MultiArrayList(Value),
 
 /// safe to read directly
-blocks: std.MultiArrayList(BasicBlock),
+blocks: std.ArrayList(BasicBlock),
 
 /// safe to read and append
 extras: std.ArrayList(u32),
@@ -26,7 +26,7 @@ functions: std.StringArrayHashMapUnmanaged(Function),
 /// context provides forwarders with its allocator supplied where needed
 type_storage: Type.Storage,
 
-pub const ExtraIndex = support.index(u32, u32);
+pub const ExtraIndex = support.index(u32);
 pub const ExtraRange = struct { begin: ExtraIndex, len: u32 };
 
 pub fn init(gpa: std.mem.Allocator) Context {
@@ -67,7 +67,7 @@ pub fn storeName(self: *Context, name: []const u8) ![]const u8 {
 pub fn createValue(self: *Context, value: Value) !Value.Index {
     const res = self.values.len;
     try self.values.append(self.gpa, value);
-    return @fromBackingInt(@intCast(res));
+    return .fromInt(@intCast(res));
 }
 
 pub fn reserveExtras(self: *Context, new_items: usize) !void {
@@ -75,9 +75,9 @@ pub fn reserveExtras(self: *Context, new_items: usize) !void {
 }
 
 pub fn createBasicBlock(self: *Context, block: BasicBlock) !BasicBlock.Index {
-    const res = self.blocks.len;
+    const res = self.blocks.items.len;
     try self.blocks.append(self.gpa, block);
-    return @fromBackingInt(@intCast(res));
+    return .fromInt(@intCast(res));
 }
 
 /// Create an empty function with given name and type.
@@ -88,7 +88,7 @@ pub fn createFunction(self: *Context, name: []const u8, ty: Type.Handle) !struct
 } {
     std.debug.assert(!self.functions.contains(name));
 
-    const res: Function.Index = @fromBackingInt(@intCast(self.functions.entries.len));
+    const res: Function.Index = .fromInt(@intCast(self.functions.entries.len));
 
     const stored_name = try self.storeName(name);
     try self.functions.put(self.gpa, stored_name, .{ .ty = ty, .blocks = .empty });

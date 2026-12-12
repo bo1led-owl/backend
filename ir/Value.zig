@@ -7,14 +7,24 @@ const BasicBlock = @import("BasicBlock.zig");
 const Type = @import("Type.zig");
 const Function = @import("Function.zig");
 
-pub const Index = support.indexAndIndexOpt(Value, u32).@"0";
-pub const IndexOpt = support.indexAndIndexOpt(Value, u32).@"1";
+pub const Index = support.indexAndIndexOpt(Value).@"0";
+pub const IndexOpt = support.indexAndIndexOpt(Value).@"1";
 
-pub const List = @import("list.zig").List(Value, Index, IndexOpt);
+pub const List = support.DoublyLinkedList(
+    Index,
+    IndexOpt,
+    support.doubly_linked_list.MultiArrayListContext(Value, Index),
+);
 
 kind: Kind,
 ty: Type.Handle,
 data: Data = undefined,
+
+// Because most of the values are instructions, it is beneficial to store `prev` and `next` here.
+// Fields are used in different lists depending on value kind, for example:
+// * for instructions it is the list of instructions of a basic block
+// * for stack slots it is the list of stack slots of a function
+// * for block arguments it is the list of arguments of a basic block
 prev: Value.IndexOpt = .none,
 next: Value.IndexOpt = .none,
 
@@ -199,7 +209,7 @@ pub const info = struct {
         const dest = data.dest;
         const args: []const Value.Index = @ptrCast(ctx.getExtras(.{
             .begin = data.first_arg,
-            .len = ctx.blocks.items(.arguments)[dest.toInt()].len(ctx.values.slice()),
+            .len = ctx.blocks.items[dest.toInt()].arguments.len,
         }));
 
         return .{ .dest = dest, .args = args };
@@ -210,17 +220,17 @@ pub const info = struct {
 
         const data = ctx.values.items(.data)[value.toInt()].br;
 
-        const on_true_dest: BasicBlock.Index = @fromBackingInt(ctx.extras.items[data.extras_begin.toInt()]);
-        const on_true_n_args = ctx.blocks.items(.arguments)[on_true_dest.toInt()].len(ctx.values.slice());
+        const on_true_dest: BasicBlock.Index = .fromInt(ctx.extras.items[data.extras_begin.toInt()]);
+        const on_true_n_args = ctx.blocks.items[on_true_dest.toInt()].arguments.len;
         const on_true_args: []const Value.Index = @ptrCast(ctx.getExtras(.{
-            .begin = @fromBackingInt(data.extras_begin.toInt() + 1),
+            .begin = .fromInt(data.extras_begin.toInt() + 1),
             .len = on_true_n_args,
         }));
         const on_false_dest: BasicBlock.Index =
-            @fromBackingInt(ctx.extras.items[data.extras_begin.toInt() + on_true_n_args + 1]);
+            .fromInt(ctx.extras.items[data.extras_begin.toInt() + on_true_n_args + 1]);
         const on_false_args: []const Value.Index = @ptrCast(ctx.getExtras(.{
-            .begin = @fromBackingInt(data.extras_begin.toInt() + on_true_n_args + 2),
-            .len = ctx.blocks.items(.arguments)[on_false_dest.toInt()].len(ctx.values.slice()),
+            .begin = .fromInt(data.extras_begin.toInt() + on_true_n_args + 2),
+            .len = ctx.blocks.items[on_false_dest.toInt()].arguments.len,
         }));
 
         return .{

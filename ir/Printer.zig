@@ -1,4 +1,4 @@
-const Self = @This();
+const Printer = @This();
 
 const std = @import("std");
 const Context = @import("Context.zig");
@@ -19,7 +19,7 @@ pub const IndentationOption = union(enum) {
     default,
     custom: u8,
 };
-pub fn init(ctx: *const Context, writer: *std.Io.Writer, indent: IndentationOption) Self {
+pub fn init(ctx: *const Context, writer: *std.Io.Writer, indent: IndentationOption) Printer {
     return .{
         .ctx = ctx,
         .writer = writer,
@@ -30,22 +30,13 @@ pub fn init(ctx: *const Context, writer: *std.Io.Writer, indent: IndentationOpti
     };
 }
 
-fn makeIndentation(self: *Self) !void {
+fn makeIndentation(self: *Printer) !void {
     try self.writer.splatByteAll(' ', self.depth * self.indentation);
 }
 
-pub fn printFunction(self: *Self, name: []const u8, function: Function) Error!void {
-    try self.writer.print("{s}(", .{name});
-
-    const full_type = self.ctx.getFullType(function.ty).data.function;
-    for (self.ctx.getTypeExtras(full_type.params), 0..) |param_type, i| {
-        if (i != 0) {
-            try self.writer.writeAll(", ");
-        }
-        try self.printType(param_type);
-    }
-    try self.writer.writeAll(") -> ");
-    try self.printType(full_type.rettype);
+pub fn printFunction(self: *Printer, name: []const u8, function: Function) Error!void {
+    try self.writer.writeAll(name);
+    try self.printType(function.ty);
     try self.writer.writeAll(" {\n");
 
     self.depth += 1;
@@ -54,8 +45,8 @@ pub fn printFunction(self: *Self, name: []const u8, function: Function) Error!vo
     try self.makeIndentation();
     try self.writer.writeAll("stack slots: [");
 
-    if (!function.stack_slots.isEmpty()) {
-        var iter = function.stack_slots.iterator(self.ctx.values.slice());
+    if (function.stack_slots.len != 0) {
+        var iter = function.stack_slots.iterator(.{ .list = self.ctx.values.slice() });
         var first = true;
         while (iter.next()) |value_idx| {
             defer first = false;
@@ -70,13 +61,13 @@ pub fn printFunction(self: *Self, name: []const u8, function: Function) Error!vo
     }
     try self.writer.writeAll("]\n");
 
-    var block_iter = function.blocks.iterator(self.ctx.blocks.slice());
+    var block_iter = function.blocks.iterator(.{ .list = self.ctx.blocks.items });
     while (block_iter.next()) |bb_index| {
         try self.makeIndentation();
         try self.writer.print("b{d}(", .{bb_index.toInt()});
-        const bb = self.ctx.blocks.get(bb_index.toInt());
+        const bb = self.ctx.blocks.items[bb_index.toInt()];
         {
-            var iter = bb.arguments.iterator(self.ctx.values.slice());
+            var iter = bb.arguments.iterator(.{ .list = self.ctx.values.slice() });
             var first = true;
             while (iter.next()) |value_idx| {
                 defer first = false;
@@ -97,7 +88,7 @@ pub fn printFunction(self: *Self, name: []const u8, function: Function) Error!vo
         self.depth += 1;
         defer self.depth -= 1;
 
-        var iter = bb.instructions.iterator(self.ctx.values.slice());
+        var iter = bb.instructions.iterator(.{.list = self.ctx.values.slice()});
         while (iter.next()) |value_idx| {
             try self.makeIndentation();
             try self.printInstruction(value_idx);
@@ -108,7 +99,7 @@ pub fn printFunction(self: *Self, name: []const u8, function: Function) Error!vo
     try self.writer.writeAll("}\n");
 }
 
-pub fn printOperand(self: *Self, v: Value.Index) Error!void {
+pub fn printOperand(self: *Printer, v: Value.Index) Error!void {
     switch (self.ctx.values.items(.kind)[v.toInt()]) {
         .constant => {
             const value = self.ctx.values.items(.data)[v.toInt()].constant;
@@ -123,7 +114,7 @@ pub fn printOperand(self: *Self, v: Value.Index) Error!void {
     }
 }
 
-pub fn printInstruction(self: *Self, value_index: Value.Index) Error!void {
+pub fn printInstruction(self: *Printer, value_index: Value.Index) Error!void {
     const value_type = self.ctx.values.items(.ty)[value_index.toInt()];
     if (value_type.kind != .unit) {
         try self.writer.print("v{d}: ", .{value_index.toInt()});
@@ -268,7 +259,7 @@ pub fn printInstruction(self: *Self, value_index: Value.Index) Error!void {
     }
 }
 
-pub fn printType(self: *Self, ty: Type.Handle) Error!void {
+pub fn printType(self: *Printer, ty: Type.Handle) Error!void {
     switch (ty.kind) {
         .unit => try self.writer.writeAll("unit"),
         .ptr => try self.writer.writeAll("ptr"),

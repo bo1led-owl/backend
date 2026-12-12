@@ -91,7 +91,7 @@ pub fn positionAfter(self: *Builder, block: BasicBlock.Index, instruction: Value
 
     self.position = .{
         .block = block,
-        .insertion_point = instruction.toIndexOpt(),
+        .insertion_point = instruction.toOpt(),
     };
 
     std.debug.assert(self.getBlockInstructionsPtr().contains(self.ctx.values.slice(), instruction));
@@ -123,7 +123,7 @@ fn getFunctionPtr(self: Builder) *Function {
 }
 
 fn getBlockInstructionsPtr(self: Builder) *Value.List {
-    return &self.ctx.blocks.items(.instructions)[self.position.?.block.toInt()];
+    return &self.ctx.blocks.items[self.position.?.block.toInt()].instructions;
 }
 
 fn insert(self: *Builder, value: Value.Index) Value.Index {
@@ -133,11 +133,11 @@ fn insert(self: *Builder, value: Value.Index) Value.Index {
     if (kind.isInstruction()) {
         const instruction_list = self.getBlockInstructionsPtr();
         if (self.position.?.insertion_point.toIndex()) |after| {
-            instruction_list.insertAfter(nodes, after, value);
+            instruction_list.insertAfter(.{ .list = nodes }, after, value);
         } else {
-            instruction_list.prepend(nodes, value);
+            instruction_list.prepend(.{ .list = nodes }, value);
         }
-        self.position.?.insertion_point = value.toIndexOpt();
+        self.position.?.insertion_point = value.toOpt();
     }
 
     return value;
@@ -145,20 +145,20 @@ fn insert(self: *Builder, value: Value.Index) Value.Index {
 
 pub fn createBasicBlock(self: *Builder) !BasicBlock.Index {
     const bb = try self.ctx.createBasicBlock(.empty);
-    self.getFunctionPtr().blocks.append(self.ctx.blocks.slice(), bb);
+    self.getFunctionPtr().blocks.append(.{ .list = self.ctx.blocks.items }, bb);
     return bb;
 }
 
 pub fn createBlockArgument(self: *Builder, ty: Type.Handle) !Value.Index {
     const res = try self.ctx.createValue(.{ .kind = .block_argument, .ty = ty });
-    const arguments = &self.ctx.blocks.items(.arguments)[self.position.?.block.toInt()];
-    arguments.append(self.ctx.values.slice(), res);
+    const arguments = &self.ctx.blocks.items[self.position.?.block.toInt()].arguments;
+    arguments.append(.{ .list = self.ctx.values.slice() }, res);
     return res;
 }
 
 pub fn createStackSlot(self: *Builder, ty: Type.Handle) !Value.Index {
     const res = try self.ctx.createValue(.{ .kind = .stack_slot, .ty = ty });
-    self.getFunctionPtr().stack_slots.append(self.ctx.values.slice(), res);
+    self.getFunctionPtr().stack_slots.append(.{ .list = self.ctx.values.slice() }, res);
     return res;
 }
 
@@ -323,7 +323,7 @@ pub fn createJump(self: *Builder, dest: BasicBlock.Index, arguments: []const Val
         .ty = .{ .kind = .unit },
         .data = .{ .jump = .{
             .dest = dest,
-            .first_arg = @fromBackingInt(@intCast(prev_extras_len)),
+            .first_arg = .fromInt(@intCast(prev_extras_len)),
         } },
     });
 }
@@ -352,7 +352,7 @@ pub fn createBr(
         .ty = .{ .kind = .unit },
         .data = .{ .br = .{
             .cond = cond,
-            .extras_begin = @fromBackingInt(@intCast(prev_extras_len)),
+            .extras_begin = .fromInt(@intCast(prev_extras_len)),
         } },
     });
 }
@@ -372,7 +372,7 @@ pub fn createCall(self: *Builder, callee: Value.Index, arguments: []const Value.
         .ty = callee_type.rettype,
         .data = .{ .call = .{
             .callee = callee,
-            .first_arg = @fromBackingInt(@intCast(prev_extras_len)),
+            .first_arg = .fromInt(@intCast(prev_extras_len)),
         } },
     });
 }
@@ -381,7 +381,7 @@ pub fn createRet(self: *Builder, value: Value.Index) !Value.Index {
     return self.createAndInsert(.{
         .kind = .ret,
         .ty = .{ .kind = .unit },
-        .data = .{ .unary_opt = value.toIndexOpt() },
+        .data = .{ .unary_opt = value.toOpt() },
     });
 }
 
@@ -420,20 +420,20 @@ test "basic usage" {
             .ty = int32,
             .data = .{ .binary = .{ .lhs = a, .rhs = b } },
             .prev = .none,
-            .next = udiv.toIndexOpt(),
+            .next = udiv.toOpt(),
         },
         .{
             .kind = .udiv,
             .ty = int32,
             .data = .{ .binary = .{ .lhs = add, .rhs = const2 } },
-            .prev = add.toIndexOpt(),
-            .next = ret.toIndexOpt(),
+            .prev = add.toOpt(),
+            .next = ret.toOpt(),
         },
         .{
             .kind = .ret,
             .ty = .{ .kind = .unit },
-            .data = .{ .unary_opt = udiv.toIndexOpt() },
-            .prev = udiv.toIndexOpt(),
+            .data = .{ .unary_opt = udiv.toOpt() },
+            .prev = udiv.toOpt(),
             .next = .none,
         },
     };

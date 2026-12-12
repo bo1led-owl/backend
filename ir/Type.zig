@@ -36,6 +36,8 @@ pub const Array = struct {
     element_type: Handle,
 };
 
+/// Type handle, actually stored and passed around.
+/// Types are deduplicated, so comparing handles directly is encouraged.
 pub const Handle = packed struct(u32) {
     kind: Kind,
     aggregate_index: AggregateIndex = 0,
@@ -58,7 +60,7 @@ pub const Storage = struct {
         .extras = .empty,
     };
 
-    pub const ExtraIndex = support.index(Type.Handle, u32);
+    pub const ExtraIndex = support.index(Type.Handle);
     pub const ExtraRange = struct { begin: ExtraIndex, len: u32 };
 
     pub fn deinit(self: *Storage, gpa: std.mem.Allocator) void {
@@ -102,11 +104,11 @@ pub const Storage = struct {
 
         const params_begin: ExtraIndex =
             if (std.mem.indexOf(Type.Handle, self.extras.items, params)) |start|
-                @fromBackingInt(@intCast(start))
+                .fromInt(@intCast(start))
             else store: {
                 const prev_len = self.extras.items.len;
                 try self.extras.appendSlice(gpa, params);
-                break :store @fromBackingInt(@intCast(prev_len));
+                break :store .fromInt(@intCast(prev_len));
             };
 
         const index: Type.Handle.AggregateIndex = @intCast(self.functions.entries.len);
@@ -127,11 +129,11 @@ pub const Storage = struct {
 
         const fields_begin: ExtraIndex =
             if (std.mem.indexOf(Type.Handle, self.extras.items, fields)) |start|
-                @fromBackingInt(@intCast(start))
+                .fromInt(@intCast(start))
             else store: {
                 const prev_len = self.extras.items.len;
                 try self.extras.appendSlice(gpa, fields);
-                break :store @fromBackingInt(@intCast(prev_len));
+                break :store .fromInt(@intCast(prev_len));
             };
 
         const index: Type.Handle.AggregateIndex = @intCast(self.structs.entries.len);
@@ -155,7 +157,7 @@ pub const Storage = struct {
     fn findExistingFunctionType(self: Storage, rettype: Type.Handle, params: []const Type.Handle) ?Type.Handle {
         const idx_opt = self.functions.getIndexAdapted(
             FunctionKey{ .rettype = rettype, .params = params },
-            FunctionAdaptor{ .extras = self.extras.items },
+            FunctionAdaptor{ .handles = self.extras.items },
         );
         const idx = idx_opt orelse return null;
         return .{ .kind = .function, .aggregate_index = @intCast(idx) };
@@ -166,14 +168,14 @@ pub const Storage = struct {
             gpa,
             .{ .rettype = rettype, .params = params },
             {},
-            .{ .adaptor = .{ .extras = self.extras.items } },
+            .{ .adaptor = .{ .handles = self.extras.items } },
         );
     }
 
     fn findExistingStructType(self: Storage, fields: []const Type.Handle) ?Type.Handle {
         const idx_opt = self.structs.getIndexAdapted(
             StructKey{ .fields = fields },
-            StructAdaptor{ .extras = self.extras.items },
+            StructAdaptor{ .handles = self.extras.items },
         );
         const idx = idx_opt orelse return null;
         return .{ .kind = .@"struct", .aggregate_index = @intCast(idx) };
@@ -184,14 +186,14 @@ pub const Storage = struct {
             gpa,
             .{ .fields = fields },
             {},
-            .{ .adaptor = .{ .extras = self.extras.items } },
+            .{ .adaptor = .{ .handles = self.extras.items } },
         );
     }
 
     const FunctionKey = struct { rettype: Type.Handle, params: []const Type.Handle };
 
     const FunctionAdaptor = struct {
-        extras: []const Type.Handle,
+        handles: []const Type.Handle,
 
         pub fn hash(self: @This(), k: FunctionKey) u32 {
             _ = self;
@@ -202,7 +204,7 @@ pub const Storage = struct {
         }
 
         pub fn eql(self: @This(), new: FunctionKey, existing: Function, _: usize) bool {
-            const existing_params = self.extras[existing.params.begin.toInt()..][0..existing.params.len];
+            const existing_params = self.handles[existing.params.begin.toInt()..][0..existing.params.len];
             return new.rettype == existing.rettype and std.mem.eql(Type.Handle, new.params, existing_params);
         }
     };
@@ -210,11 +212,11 @@ pub const Storage = struct {
     const FunctionContext = struct {
         adaptor: FunctionAdaptor,
         pub fn hash(self: @This(), k: Function) u32 {
-            const params = self.adaptor.extras[k.params.begin.toInt()..][0..k.params.len];
+            const params = self.adaptor.handles[k.params.begin.toInt()..][0..k.params.len];
             return self.adaptor.hash(.{ .params = params, .rettype = k.rettype });
         }
         pub fn eql(self: @This(), a: Function, b: Function, i: usize) bool {
-            const params = self.adaptor.extras[a.params.begin.toInt()..][0..a.params.len];
+            const params = self.adaptor.handles[a.params.begin.toInt()..][0..a.params.len];
             return self.adaptor.eql(.{ .params = params, .rettype = a.rettype }, b, i);
         }
     };
@@ -222,14 +224,14 @@ pub const Storage = struct {
     const StructKey = struct { fields: []const Type.Handle };
 
     const StructAdaptor = struct {
-        extras: []const Type.Handle,
+        handles: []const Type.Handle,
 
         pub fn hash(_: @This(), k: StructKey) u32 {
             return @truncate(std.hash.Wyhash.hash(0, std.mem.asBytes(k.fields)));
         }
 
         pub fn eql(self: @This(), new: StructKey, existing: Struct, _: usize) bool {
-            const existing_fields = self.extras[existing.fields.begin.toInt()..][0..existing.fields.len];
+            const existing_fields = self.handles[existing.fields.begin.toInt()..][0..existing.fields.len];
             return std.mem.eql(Type.Handle, new.fields, existing_fields);
         }
     };
@@ -237,11 +239,11 @@ pub const Storage = struct {
     const StructContext = struct {
         adaptor: StructAdaptor,
         pub fn hash(self: @This(), k: Struct) u32 {
-            const fields = self.adaptor.extras[k.fields.begin.toInt()..][0..k.fields.len];
+            const fields = self.adaptor.handles[k.fields.begin.toInt()..][0..k.fields.len];
             return self.adaptor.hash(.{ .fields = fields });
         }
         pub fn eql(self: @This(), a: Struct, b: Struct, i: usize) bool {
-            const fields = self.adaptor.extras[a.fields.begin.toInt()..][0..a.fields.len];
+            const fields = self.adaptor.handles[a.fields.begin.toInt()..][0..a.fields.len];
             return self.adaptor.eql(.{ .fields = fields }, b, i);
         }
     };
