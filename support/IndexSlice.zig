@@ -7,6 +7,10 @@ len: u32,
 
 pub const empty: IndexSlice = .{ .start = 0, .len = 0 };
 
+pub fn fromSlice(comptime T: type, storage: []const T, slice: []const T) IndexSlice {
+    return .{ .start = @intCast(slice.ptr - storage.ptr), .len = @intCast(slice.len) };
+}
+
 pub fn extract(self: IndexSlice, storage: anytype) @TypeOf(storage) {
     return storage[self.start..][0..self.len];
 }

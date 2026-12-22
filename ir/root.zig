@@ -8,8 +8,10 @@ pub const Ctx = struct {
     fns: std.ArrayList(Fn) = .empty,
     types: std.ArrayList(Type) = .empty,
     protos: std.ArrayList(Proto) = .empty,
+    calls: std.ArrayList(Call) = .empty,
+    extras: support.IndexSlice.Pool(u32) = .empty,
 
-    struct_trie: std.array_hash_map.Auto(StructTrieEdge, ?Type.Struct) = .empty,
+    structs: std.array_hash_map.Auto(StructTrieEdge, ?Type.Struct) = .empty,
     arrays: std.ArrayList(Type.Array) = .empty,
 
     const StructTrieEdge = packed struct(u64) {
@@ -23,10 +25,7 @@ pub const Ctx = struct {
     };
 
     pub fn init(gpa: std.mem.Allocator) Ctx {
-        return .{
-            .gpa = gpa,
-            .arena = .init(gpa),
-        };
+        return .{ .gpa = gpa };
     }
 
     pub fn deinit(self: *Ctx) void {
@@ -35,10 +34,13 @@ pub const Ctx = struct {
         self.name_storage.deinit(self.gpa);
         self.types.deinit(self.gpa);
         self.protos.deinit(self.gpa);
-        self.struct_trie.deinit(self.gpa);
+        self.calls.deinit(self.gpa);
+        self.extras.deinit(self.gpa);
+
+        self.structs.deinit(self.gpa);
         self.arrays.deinit(self.gpa);
 
-        for (self.fns.items) |f| {
+        for (self.fns.items) |*f| {
             f.deinit(self.gpa);
         }
         self.fns.deinit(self.gpa);
@@ -48,34 +50,71 @@ pub const Ctx = struct {
         return .{ .ctx = &self, .w = w, .options = options };
     }
 
-    pub fn storeName(self: Ctx, name: []const u8) !void {
+    pub fn storeName(self: *Ctx, name: []const u8) !NameStart {
+        const start: NameStart = @fromBackingInt(@intCast(self.name_storage.items.len));
         try self.name_storage.ensureUnusedCapacity(self.gpa, name.len + 1);
         self.name_storage.appendSliceAssumeCapacity(name);
         self.name_storage.appendAssumeCapacity(0);
+        return start;
+    }
+
+    pub fn storeFn(self: *Ctx, f: Fn) !Fn.Index {
+        const res: Fn.Index = @fromBackingInt(@intCast(self.fns.items.len));
+        try self.fns.append(self.gpa, f);
+        return res;
+    }
+
+    pub fn storeProto(self: *Ctx, p: Proto) !Proto.Index {
+        const res: Proto.Index = @fromBackingInt(@intCast(self.protos.items.len));
+        try self.protos.append(self.gpa, p);
+        return res;
+    }
+
+    pub fn storeCall(self: *Ctx, c: Call) !Call.Index {
+        const res: Call.Index = @fromBackingInt(@intCast(self.calls.items.len));
+        try self.calls.append(self.gpa, c);
+        return res;
+    }
+
+    pub fn storeTypes(self: *Ctx, n: u32) !support.IndexSlice {
+        return .fromSlice(Type, self.types.items, try self.types.addManyAsSlice(self.gpa, n));
     }
 };
 
+pub const NameStart = enum(u32) { _ };
+
 pub const Proto = struct {
-    name_start: u32,
+    name_start: NameStart,
     typeinfo: support.IndexSlice, // [rettype, params...]
 
-    pub fn name(proto: Proto, name_storage: []const u8) []const u8 {
-        return std.mem.span(@as([*:0]const u8, @ptrCast(name_storage[proto.name_start..])));
+    pub const Index = enum(u32) { _ };
+
+    pub fn name(proto: Proto, name_storage: []const u8) [*:0]const u8 {
+        return @ptrCast(name_storage[@backingInt(proto.name_start)..]);
     }
 
     pub fn rettype(proto: Proto, types: []const Type) Type {
         return proto.typeinfo.extract(types)[0];
     }
 
+    pub fn rettypeInCtx(proto: Proto, ctx: Ctx) Type {
+        return proto.rettype(ctx.types.items);
+    }
+
     pub fn params(proto: Proto, types: []const Type) []const Type {
         return proto.typeinfo.extract(types)[1..];
+    }
+
+    pub fn paramsInCtx(proto: Proto, ctx: Ctx) []const Type {
+        return proto.params(ctx.types.items);
     }
 };
 
 pub const Fn = struct {
-    proto: Proto,
-    body: std.MultiArrayList(Block), // keep entry first
-    extras: support.IndexSlice.Pool(u32),
+    proto: Proto.Index,
+    body: std.MultiArrayList(Block) = .empty, // keep entry first
+
+    pub const Index = enum(u32) { _ };
 
     pub fn deinit(self: *Fn, gpa: std.mem.Allocator) void {
         defer self.* = undefined;
@@ -84,7 +123,6 @@ pub const Fn = struct {
             self.body.items(.insts)[i].deinit(gpa);
         }
         self.body.deinit(gpa);
-        self.extras.deinit(gpa);
     }
 };
 
@@ -107,6 +145,13 @@ pub const Block = struct {
 pub const Call = struct {
     dest: u32, // `Proto` or `Block` index in the current function
     args: support.IndexSlice, // slice of `Ref`s
+
+    pub const Kind = enum {
+        function,
+        block,
+    };
+
+    pub const Index = enum(u32) { _ };
 };
 
 pub const Ref = packed struct(u32) {
@@ -140,42 +185,45 @@ pub const Type = packed struct(u32) {
     pub const Struct = support.IndexSlice; // slice of `Type`s
     pub const Array = struct { Type, u32 };
 
-    pub const Tag = enum(u8) {
-        unit = Primitive.unit,
-        bit = Primitive.bit,
-        i8 = Primitive.i8,
-        i16 = Primitive.i16,
-        i32 = Primitive.i32,
-        i64 = Primitive.i64,
-        ptr = Primitive.ptr,
+    pub const Tag = enum(@typeInfo(Primitive).@"enum".tag_type) {
+        unit = @backingInt(Primitive.unit),
+        bit = @backingInt(Primitive.bit),
+        i8 = @backingInt(Primitive.i8),
+        i16 = @backingInt(Primitive.i16),
+        i32 = @backingInt(Primitive.i32),
+        i64 = @backingInt(Primitive.i64),
+        ptr = @backingInt(Primitive.ptr),
         @"struct",
         array,
     };
 
-    is_aggr: bool,
+    kind: enum(u2) { array, @"struct", primitive },
     data: packed union {
-        aggr: packed struct(u31) {
-            is_struct: bool,
-            index: u30,
-        },
+        aggr: u30,
         primitive: Primitive,
     },
 
-    const Primitive = enum(u31) { unit, bit, i8, i16, i32, i64, ptr };
+    const Primitive = enum(u30) { unit, bit, i8, i16, i32, i64, ptr };
 
     pub fn tag(self: Type) Tag {
-        if (self.is_aggr) {
-            return if (self.data.aggr.is_struct) Tag.@"struct" else Tag.array;
-        } else return @fromBackingInt(@backingInt(self.data.primitive));
+        return switch (self.kind) {
+            .array => Tag.array,
+            .@"struct" => Tag.@"struct",
+            .primitive => @bitCast(self.data.primitive),
+        };
     }
 
-    pub const unit: Type = .{ .is_aggr = false, .data = .{ .primitive = .unit } };
-    pub const bit: Type = .{ .is_aggr = false, .data = .{ .primitive = .bit } };
-    pub const @"i8": Type = .{ .is_aggr = false, .data = .{ .primitive = .i8 } };
-    pub const @"i16": Type = .{ .is_aggr = false, .data = .{ .primitive = .i16 } };
-    pub const @"i32": Type = .{ .is_aggr = false, .data = .{ .primitive = .i32 } };
-    pub const @"i64": Type = .{ .is_aggr = false, .data = .{ .primitive = .i64 } };
-    pub const ptr: Type = .{ .is_aggr = false, .data = .{ .primitive = .ptr } };
+    pub inline fn aggr(self: Type) u30 {
+        return self.data.aggr;
+    }
+
+    pub const unit: Type = .{ .kind = .primitive, .data = .{ .primitive = .unit } };
+    pub const bit: Type = .{ .kind = .primitive, .data = .{ .primitive = .bit } };
+    pub const @"i8": Type = .{ .kind = .primitive, .data = .{ .primitive = .i8 } };
+    pub const @"i16": Type = .{ .kind = .primitive, .data = .{ .primitive = .i16 } };
+    pub const @"i32": Type = .{ .kind = .primitive, .data = .{ .primitive = .i32 } };
+    pub const @"i64": Type = .{ .kind = .primitive, .data = .{ .primitive = .i64 } };
+    pub const ptr: Type = .{ .kind = .primitive, .data = .{ .primitive = .ptr } };
 
     pub inline fn @"struct"(index: u32) Type {
         return .{ .is_aggr = true, .data = .{ .aggr = .{ .is_struct = true, .index = @intCast(index) } } };
@@ -196,7 +244,7 @@ pub const Printer = struct {
     options: Options,
 
     pub fn printType(self: *Printer, t: Type) !void {
-        switch (t.tag) {
+        switch (t.tag()) {
             .unit => try self.w.writeAll("unit"),
             .bit => try self.w.writeAll("bit"),
             .i8 => try self.w.writeAll("int8"),
@@ -205,7 +253,7 @@ pub const Printer = struct {
             .i64 => try self.w.writeAll("int64"),
             .ptr => try self.w.writeAll("ptr"),
             .@"struct" => {
-                const fields = self.ctx.aggrs.items[t.aggr].@"struct";
+                const fields = self.ctx.structs.values()[t.aggr()].?.extract(self.ctx.types.items);
                 try self.w.writeAll("struct {");
 
                 for (fields, 0..) |field, i| {
@@ -224,7 +272,7 @@ pub const Printer = struct {
                 try self.w.writeByte('}');
             },
             .array => {
-                const item_type, const len = self.ctx.aggrs.items[t.aggr].array;
+                const item_type, const len = self.ctx.arrays.items[t.aggr()];
                 try self.w.print("[{d}]", .{len});
                 try self.printType(item_type);
             },
@@ -232,9 +280,10 @@ pub const Printer = struct {
     }
 
     pub fn printFn(self: *Printer, f: Fn) !void {
-        try self.w.print("fn {s}(", .{f.name});
+        const proto = self.ctx.protos.items[@backingInt(f.proto)];
+        try self.w.print("fn {s}(", .{proto.name(self.ctx.name_storage.items)});
 
-        for (f.params, 0..) |param, i| {
+        for (proto.paramsInCtx(self.ctx.*), 0..) |param, i| {
             if (i > 0) {
                 try self.w.writeAll(", ");
             }
@@ -242,7 +291,7 @@ pub const Printer = struct {
         }
 
         try self.w.writeAll(") ");
-        try self.printType(f.rettype);
+        try self.printType(proto.rettypeInCtx(self.ctx.*));
         try self.w.writeByte('\n');
 
         for (0..f.body.len) |i| {
@@ -260,59 +309,58 @@ pub const Printer = struct {
         try self.pad();
         switch (b.term) {
             .ret => |v| {
-                try self.w.writeAll("ret ");
-                try self.printRef(v);
+                if (v.tag == .unit) {
+                    try self.w.writeAll("ret");
+                } else {
+                    try self.w.writeAll("ret ");
+                    try self.printRef(v);
+                }
             },
             .jump => |c| {
                 try self.w.writeAll("jump ");
-                try self.printBlockCall(c);
+                try self.printCall(self.ctx.calls.items[c], .block);
             },
             .br => |br| {
                 try self.w.writeAll("br ");
                 try self.printRef(br.cond);
                 try self.w.writeAll(" then ");
-                try self.printBlockCall(br.onTrue);
+                try self.printCall(self.ctx.calls.items[br.onTrue], .block);
                 try self.w.writeAll(" else ");
-                try self.printBlockCall(br.onFalse);
+                try self.printCall(self.ctx.calls.items[br.onFalse], .block);
             },
         }
     }
 
-    fn printBlockCall(self: *Printer, c: Call) !void {
-        try self.w.print("b{d}(", .{c.dest});
-        for (c.args, 0..) |arg, i| {
+    fn printCall(self: *Printer, c: Call, kind: Call.Kind) !void {
+        switch (kind) {
+            .function => {
+                const proto = self.ctx.protos.items[c.dest];
+                try self.w.print("{s}(", .{proto.name(self.ctx.name_storage.items)});
+            },
+            .block => try self.w.print("b{d}(", .{c.dest}),
+        }
+
+        for (self.ctx.extras.extract(c.args), 0..) |arg, i| {
             if (i > 0) {
                 try self.w.writeAll(", ");
             }
-            try self.printRef(arg);
+            try self.printRef(@fromBackingInt(arg));
         }
         try self.w.writeByte(')');
     }
 
-    fn printFnCall(self: *Printer, c: Call) !void {
-        const proto = self.ctx.protos.items[c.dest];
-
-        try self.w.print("{s}(", .{proto.name(self.ctx.name_storage.items)});
-        for (c.args, 0..) |arg, i| {
-            if (i > 0) {
-                try self.w.writeAll(", ");
-            }
-            try self.printRef(arg);
-        }
-        try self.w.writeByte(')');
-    }
-
-    pub fn printRef(self: *Printer, r: Ref) !void {
+    pub fn printRef(self: *Printer, r: Ref) std.Io.Writer.Error!void {
         switch (r.tag) {
             .unit => try self.w.writeAll("()"),
             .tmp => try self.w.print("v{d}", .{r.data}),
             .proto => {
                 const proto = self.ctx.protos.items[r.data];
-                try self.w.writeAll(proto.name(self.ctx.name_storage.items));
+                try self.w.writeAll(std.mem.span(proto.name(self.ctx.name_storage.items)));
             },
             .int => try self.w.printInt(r.data, 10, .lower, .{}),
             .slot => try self.w.print("s{d}", .{r.data}),
             .block_arg => try self.w.print("a{d}", .{r.data}),
+            .call => try self.printCall(self.ctx.calls.items[r.data], .function),
         }
     }
 
@@ -373,3 +421,32 @@ pub const Printer = struct {
         try self.w.splatByteAll(' ', self.options.padding);
     }
 };
+
+test {
+    var ctx = Ctx.init(std.testing.allocator);
+    defer ctx.deinit();
+
+    const param_slice = try ctx.types.addManyAsSlice(ctx.gpa, 3);
+    param_slice[0] = .unit;
+    param_slice[1] = .i32;
+    param_slice[2] = .ptr;
+
+    const proto = try ctx.storeProto(.{
+        .name_start = try ctx.storeName("main"),
+        .typeinfo = .fromSlice(Type, ctx.types.items, param_slice),
+    });
+
+    var f = Fn{ .proto = proto };
+
+    const entry: Block = .{ .term = .{ .ret = .unit } };
+
+    try f.body.append(ctx.gpa, entry);
+
+    _ = try ctx.storeFn(f);
+
+    const locked_stderr = std.testing.io.lockStderr(&.{}, null) catch unreachable;
+    defer std.testing.io.unlockStderr();
+
+    var printer = ctx.printer(&locked_stderr.file_writer.interface, .{});
+    try printer.printFn(f);
+}
