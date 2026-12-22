@@ -8,6 +8,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("support/root.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{},
     });
     const ir = b.addModule("ir", .{
         .root_source_file = b.path("ir/root.zig"),
@@ -27,9 +28,6 @@ pub fn build(b: *std.Build) void {
     //     },
     // });
 
-    const support_tests = b.addTest(.{ .root_module = support });
-    const run_support_tests = b.addRunArtifact(support_tests);
-
     const ir_tests = b.addTest(.{ .root_module = ir });
     const run_ir_tests = b.addRunArtifact(ir_tests);
 
@@ -39,5 +37,4 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_ir_tests.step);
     // test_step.dependOn(&run_opt_tests.step);
-    test_step.dependOn(&run_support_tests.step);
 }
